@@ -8,11 +8,13 @@
 #   tracks:  ▶ N. Title m:ss <TAB> (empty) <TAB> autoplayURL <TAB> file
 #   songs:   Title ‒ Artist • Album <TAB> playURL <TAB> file
 #   players: ▶ Name ‒ IP <TAB> IP <TAB> IP
+#   ytm:     Title ‒ Subtitle <TAB> autoplayURL|playURL <TAB> browseKey <TAB> contextMenuKey
 set -euo pipefail
 (( BASH_VERSINFO[0] >= 5 )) || { echo "bluos needs bash >= 5 (macOS: brew install bash)" >&2; exit 1; }
 self=$(readlink -f "${BASH_SOURCE[0]}")
 app="bluos 1.12.0"  # name and version shown at the top of the UI
 B=$'\e[1m' N=$'\e[22m'  # bold on / off: the current tab in the labels is bold
+keys='j,k,g,G,h,l,t,T,r,s,R,c,a,S,y,space,n,p,+,-,z,q,/,?'  # unbound while typing
 
 # Config: host=<player IP>, share=<SMB share on the player> (default "shared"). Written when a player is chosen.
 config=${XDG_CONFIG_HOME:-$HOME/.config}/bluos/config
@@ -68,6 +70,26 @@ album_rows() {
             browse "$key" |
                 sed -nE 's/.*browseKey="([^"]*)" contextMenuKey="[^"]*" playURL="([^"]*)" text="([^"]*)" text2="([^"]*)".*/\4'"$TAB"'\3'"$TAB"'\2'"$TAB"'\1/p' | unxml
         done
+}
+
+# YouTube Music (the player's own YTM service) as TSV rows; follows nextKey, max 20 pages of 50.
+# $2 = search query (sent as q= next to the search key)
+ytm_rows() {  # $1 = browseKey, $2 = query
+    local key=$1 q=${2:-} n=0 xml args
+    while [[ -n $key ]] && (( n++ < 20 )); do
+        args=(--data-urlencode "key=$key"); [[ -n $q ]] && args+=(--data-urlencode "q=$q")
+        xml=$(curl -sG --max-time 10 "http://$BLUOS_HOST:11000/Browse" "${args[@]}") || break
+        q=""
+        awk 'BEGIN { RS = "<item " }
+            function at(n) { return match(s, " " n "=\"[^\"]*\"") ? substr(s, RSTART + length(n) + 3, RLENGTH - length(n) - 4) : "" }
+            NR > 1 {
+                s = " " $0; t2 = at("text2"); u = at("autoplayURL"); k = at("browseKey")
+                if (u == "") u = at("playURL")
+                if (t2 == "") t2 = k != "" ? "›" : ""
+                print at("text") " ‒ " t2 "\t" u "\t" k "\t" at("contextMenuKey")
+            }' <<<"$xml" | unxml
+        key=$(grep -oE ' nextKey="[^"]*"' <<<"$xml" | cut -d'"' -f2 | unxml || true)
+    done
 }
 
 # --- UI ---
@@ -204,28 +226,64 @@ player_info() {  # $1 = IP
 }
 
 # Views: print fzf actions. The label is set last with "action:text", so parentheses in names don't break it.
+label() {  # $1 = active tab, $2 = its title (tracks, ytm)
+    local a="Albums (ga)" t=Tracks y="YouTube (gy)" p="Players (gS)"
+    case $1 in
+        albums) a="${B}[ $a ]${N}" ;; tracks) t="${B}[ $2 ]${N}" ;; ytm) y="${B}[ $2 ]${N}" ;; players) p="${B}[ $p ]${N}" ;;
+    esac
+    echo "change-border-label: $app │ $a  $t  $y  $p "
+}
+fit() {  # cut $1 so the label fits the width; fzf breaks the border when it cuts a too long label itself
+    local t=$1 max=$(( ${FZF_COLUMNS:-80} - ${#app} - 52 ))
+    (( max < 2 )) && max=2
+    (( ${#t} > max )) && t="${t:0:max-1}…"
+    echo "$t"
+}
 nth() { if [[ $(st scope) == artist ]]; then echo 1; else echo 2; fi; }
 to_albums() {  # $1 = action after reload (pos or first)
     put tab albums
-    echo "reload-sync(cat $BLUOS_DIR/albums)+$1+change-nth($(nth))+change-prompt($(st scope)> )+change-preview-window(right,45%)+change-border-label: $app │ ${B}[ Albums (ga) ]${N}  Tracks  Players (gS) "
+    echo "reload-sync(cat $BLUOS_DIR/albums)+$1+change-nth($(nth))+change-prompt($(st scope)> )+change-preview-window(right,45%)+$(label albums)"
 }
 to_tracks() {  # $1 = artist, $2 = album, $3 = browseKey, $4 = index in the album list
     put tab tracks; put album "$3"; put apos "$4"
-    # fzf breaks the border when it has to cut a too long label itself, so the title is cut here to fit the width
-    local t="$1 – $2" max=$(( ${FZF_COLUMNS:-80} - ${#app} - 38 ))
-    (( max < 2 )) && max=2
-    (( ${#t} > max )) && t="${t:0:max-1}…"
-    echo "clear-query+reload-sync($self _tracks)+first+change-nth(1)+change-prompt(track> )+change-preview-window(hidden)+change-border-label: $app │ Albums (ga)  ${B}[ $t ]${N}  Players (gS) "
+    echo "clear-query+reload-sync($self _tracks)+first+change-nth(1)+change-prompt(track> )+change-preview-window(hidden)+$(label tracks "$(fit "$1 – $2")")"
 }
 to_songs() {
     put tab songs
     [[ -s $BLUOS_DIR/songs ]] || songs >"$BLUOS_DIR/songs"
-    echo "reload-sync(cat $BLUOS_DIR/songs)+first+change-nth(1)+change-prompt(track> )+change-preview-window(hidden)+change-border-label: $app │ Albums (ga)  ${B}[ All tracks ]${N}  Players (gS) "
+    echo "reload-sync(cat $BLUOS_DIR/songs)+first+change-nth(1)+change-prompt(track> )+change-preview-window(hidden)+$(label tracks "All tracks")"
 }
 to_players() {
     put tab players
     [[ -s $BLUOS_DIR/players ]] || players >"$BLUOS_DIR/players"
-    echo "clear-query+reload-sync(cat $BLUOS_DIR/players)+first+change-nth(1)+change-prompt(player> )+change-preview-window(right,45%)+change-border-label: $app │ Albums (ga)  Tracks  ${B}[ Players (gS) ]${N} "
+    echo "clear-query+reload-sync(cat $BLUOS_DIR/players)+first+change-nth(1)+change-prompt(player> )+change-preview-window(right,45%)+$(label players)"
+}
+# YouTube Music: a stack of levels in ystack ("browseKey<TAB>query<TAB>cursor<TAB>title" per line);
+# the rows of level N are cached in ytm-N, so h and switching tabs are instant.
+ytm_init() { rm -f "$BLUOS_DIR"/ytm-*; printf 'YTM:\t\t1\tYouTube Music\n' >"$BLUOS_DIR/ystack"; }
+ytm_depth() { wc -l <"$BLUOS_DIR/ystack" | tr -d ' '; }
+ytm_view() {  # $1 = how to load (reload / reload-sync(cat …)+pos(N))
+    put tab ytm
+    echo "clear-query+$1+change-nth(1..2)+change-prompt(ytm> )+change-preview-window(hidden)+$(label ytm "$(fit "$(tail -1 "$BLUOS_DIR/ystack" | cut -f4)")")"
+}
+to_ytm() {
+    local f; f=$BLUOS_DIR/ytm-$(ytm_depth)
+    if [[ -s $f ]]; then ytm_view "reload-sync(cat $f)+first"; else ytm_view "reload($self _ytm)"; fi
+}
+ytm_open() {  # $1 = browseKey, $2 = query, $3 = cursor in the current level, $4 = title
+    local d; d=$(ytm_depth)
+    awk -F'\t' -v OFS='\t' -v n="$d" -v p="$3" 'NR == n { $3 = p } 1' "$BLUOS_DIR/ystack" >"$BLUOS_DIR/ystack.tmp"
+    printf '%s\t%s\t1\t%s\n' "$1" "$2" "$4" >>"$BLUOS_DIR/ystack.tmp"
+    mv "$BLUOS_DIR/ystack.tmp" "$BLUOS_DIR/ystack"
+    rm -f "$BLUOS_DIR/ytm-$((d + 1))"
+    ytm_view "reload($self _ytm)"
+}
+ytm_back() {
+    local d; d=$(ytm_depth)
+    (( d > 1 )) || return 0
+    rm -f "$BLUOS_DIR/ytm-$d"
+    sed '$d' "$BLUOS_DIR/ystack" >"$BLUOS_DIR/ystack.tmp" && mv "$BLUOS_DIR/ystack.tmp" "$BLUOS_DIR/ystack"
+    ytm_view "reload-sync($self _ytm)+pos($(( $(tail -1 "$BLUOS_DIR/ystack" | cut -f3) + 1 )))"
 }
 back_to_albums() {
     [[ $(st scope) == track ]] && put scope album
@@ -297,11 +355,29 @@ case "${1:-}" in
     _now) now; exit ;;
     _tracks) tracks "$(st album)"; exit ;;
     _preview) if [[ $(st tab) == players ]]; then player_info "$2"; else tracks "$2" | cut -f1; fi; exit ;;
-    _enter)  # $2 = {3}: playURL, or IP on the Players tab (switch player, save it and load its library)
+    _ytm)  # rows of the current YouTube Music level (fetched once, then cached)
+        f=$BLUOS_DIR/ytm-$(ytm_depth)
+        if [[ ! -s $f ]]; then
+            l=$(tail -1 "$BLUOS_DIR/ystack")  # not read with IFS=TAB: it merges empty fields
+            ytm_rows "$(cut -f1 <<<"$l")" "$(cut -f2 <<<"$l")" | tee "$f.tmp"; mv "$f.tmp" "$f"
+        else cat "$f"; fi
+        exit ;;
+    _esc)  # leaving the search box ends YouTube search mode (the input is hidden by the binding afterwards)
+        [[ -f $BLUOS_DIR/ysearch ]] && { rm -f "$BLUOS_DIR/ysearch"; echo "clear-query+change-prompt(ytm> )+reload-sync($self _ytm)"; }
+        exit 0 ;;
+    _hide) [[ -f $BLUOS_DIR/yhide ]] && { rm -f "$BLUOS_DIR/yhide"; echo "hide-input+rebind($keys)"; }; exit 0 ;;
+    _enter)  # $2-$6 = {3} {q} {4} {n} {1}: playURL, query, browseKey, cursor, title; IP on the Players tab
         if [[ $(st tab) == players ]]; then
             put host "$2"; BLUOS_HOST=$2; save_config
-            load_albums 2>/dev/null; rm -f "$BLUOS_DIR/songs" "$BLUOS_DIR/players"; put apos 0
+            load_albums 2>/dev/null; rm -f "$BLUOS_DIR/songs" "$BLUOS_DIR/players"; put apos 0; ytm_init
             back_to_albums
+        elif [[ -f $BLUOS_DIR/ysearch ]]; then  # s: search YouTube Music for the query
+            rm -f "$BLUOS_DIR/ysearch"
+            # the input is hidden by _hide afterwards: fzf drops clear-query when the same transform hides the input
+            put yhide 1; a="clear-query+change-prompt(ytm> )"
+            if [[ -n $3 ]]; then echo "$a+$(ytm_open YTM:Search "$3" "$5" "Search: $3")"; else echo "$a+reload-sync($self _ytm)"; fi
+        elif [[ $(st tab) == ytm && -z $2 ]]; then  # nothing to play: open it
+            [[ -n $4 ]] && ytm_open "$4" "" "$5" "$6"
         else
             blu "$2" >/dev/null; echo "refresh-preview+transform-footer($self _now)"
         fi
@@ -321,15 +397,23 @@ case "${1:-}" in
             g1) echo first ;;
             a1) [[ $tab != albums ]] && back_to_albums ;;  # ga, gS: straight to a tab
             S1) [[ $tab != players ]] && to_players ;;
-            t1) case $tab in albums) to_tracks "$3" "$4" "$5" "$6" ;; tracks | songs) to_players ;; *) back_to_albums ;; esac ;;
-            T1) case $tab in albums) to_players ;; *) back_to_albums ;; esac ;;
-            l?) [[ $tab == albums ]] && to_tracks "$3" "$4" "$5" "$6" ;;
-            h?) [[ $tab != albums ]] && back_to_albums ;;
+            y1) [[ $tab != ytm ]] && to_ytm ;;
+            t1) case $tab in albums) to_tracks "$3" "$4" "$5" "$6" ;; tracks | songs) to_ytm ;; ytm) to_players ;; *) back_to_albums ;; esac ;;
+            T1) case $tab in albums) to_players ;; players) to_ytm ;; *) back_to_albums ;; esac ;;
+            l?) case $tab in albums) to_tracks "$3" "$4" "$5" "$6" ;; ytm) [[ -n $5 ]] && ytm_open "$5" "" "$6" "$3" ;; esac ;;
+            h?) case $tab in albums) ;; ytm) ytm_back ;; *) back_to_albums ;; esac ;;
+            # YouTube tab: s searches YouTube Music (enter sends the query), a adds the row to the end of the queue
+            s0) [[ $tab == ytm ]] && { put ysearch 1; echo "clear-query+reload-sync(true)+show-input+unbind($keys)+change-prompt(search YouTube> )"; } ;;&  # empty list while typing; also tested below (s on the Players tab is shuffle)
+            a0) if [[ $tab == ytm && -n $7 ]]; then
+                    u=$(browse "$7" | grep -oE 'actionURL="[^"]*" text="Add last"' | cut -d'"' -f2 | unxml || true)
+                    if [[ -n $u ]]; then blu "$u" >/dev/null; echo "change-footer-label: Added to queue: $3 "
+                    else echo "change-footer-label: Can't add this to the queue "; fi
+                fi ;;
             # Players tab: r rescans, s/R toggles shuffle/repeat on the player under the cursor ($5 = IP)
             r?) [[ $tab == players ]] && { players >"$BLUOS_DIR/players"; echo "reload-sync(cat $BLUOS_DIR/players)"; } ;;
             # c clears the player's year cache; the years are read again when it is chosen (enter) or on the next start
             c?) [[ $tab == players ]] && { rm -f "$cache/years-$5.tsv"; echo refresh-preview; } ;;
-            s? | R?)
+            s0 | R?)
                 if [[ $tab == players ]]; then
                     BLUOS_HOST=$5 status=$(blu Status)
                     if [[ $2 == s ]]; then blu "Shuffle?state=$((1 - $(tag shuffle)))"; else blu "Repeat?state=$((($(tag repeat) + 1) % 3))"; fi >/dev/null
@@ -355,34 +439,35 @@ esac
 
 export BLUOS_DIR="${XDG_RUNTIME_DIR:-/tmp}/bluos-$$"
 mkdir -p "$BLUOS_DIR"
-put tab albums; put scope album; put apos 0; put host "$BLUOS_HOST"
+put tab albums; put scope album; put apos 0; put host "$BLUOS_HOST"; ytm_init
 load_albums
 "$self" _ticker &
 trap 'kill $! 2>/dev/null; rm -rf "$BLUOS_DIR"' EXIT
 
-keys='j,k,g,G,h,l,t,T,r,s,R,c,a,S,space,n,p,+,-,z,q,/,?'
 help='j/k  ctrl-d/u  gg/G   move · half page · top/bottom
-l/h                   albums ⇄ tracks
-gt/gT                 tabs: albums → tracks → players
-ga  gS                go to: albums · players
-/  tab  esc           search · cycle album/artist/track · back
+l/h                   albums ⇄ tracks · youtube: open · back
+gt/gT                 tabs: albums → tracks → youtube → players
+ga  gy  gS            go to: albums · youtube · players
+/  tab  esc           filter · cycle album/artist/track · back
 enter                 play album / from track · choose player
+s  a                  youtube: search · add to queue
 space  n/p  +/-       pause · next/previous · volume
 z                     sleep timer: 15/30/45/60/90 min/off
 r  s  R  c            players: scan network · shuffle · repeat · clear year cache
 ?  q                  shortcuts · quit'
-key="transform($self _key {k} {1} {2} {4} {n})"
+key="transform($self _key {k} {1} {2} {4} {n} {5})"
+lbl=$(label albums)
 fzf <"$BLUOS_DIR/albums" --listen="$BLUOS_DIR/fzf.sock" --no-input --ansi --id-nth=3 \
     --delimiter=$'\t| ‒ ' --with-nth=1,2 --nth=2 --prompt 'album> ' \
-    --layout=reverse --border --border-label " $app │ ${B}[ Albums (ga) ]${N}  Tracks  Players (gS) " \
+    --layout=reverse --border --border-label "${lbl#change-border-label:}" \
     --header "$help" --footer ' ' --footer-border=top --footer-label ' Press ? for shortcuts ' \
     --bind 'start:toggle-header,?:toggle-header' \
     --preview "$self _preview {4}" --preview-window=right,45% \
     --bind 'j:down,k:up,G:last,q:abort,ctrl-d:half-page-down,ctrl-u:half-page-up' \
     --bind "g:${key//\{k\}/g},t:${key//\{k\}/t},T:${key//\{k\}/T},h:${key//\{k\}/h},l:${key//\{k\}/l}" \
-    --bind "r:${key//\{k\}/r},s:${key//\{k\}/s},R:${key//\{k\}/R},c:${key//\{k\}/c},a:${key//\{k\}/a},S:${key//\{k\}/S}" \
+    --bind "r:${key//\{k\}/r},s:${key//\{k\}/s},R:${key//\{k\}/R},c:${key//\{k\}/c},a:${key//\{k\}/a},S:${key//\{k\}/S},y:${key//\{k\}/y}" \
     --bind "tab:transform($self _scope)" \
-    --bind "enter:transform($self _enter {3})" \
+    --bind "enter:transform($self _enter {3} {q} {4} {n} {1})+transform($self _hide)" \
     --bind "space:execute-silent($self _cmd 'Pause?toggle=1')+refresh-preview+transform-footer($self _now)" \
     --bind "n:execute-silent($self _cmd Skip)+refresh-preview" \
     --bind "p:execute-silent($self _cmd Back)+refresh-preview" \
@@ -390,4 +475,4 @@ fzf <"$BLUOS_DIR/albums" --listen="$BLUOS_DIR/fzf.sock" --no-input --ansi --id-n
     --bind "-:execute-silent($self vol -)+transform-footer($self _now)" \
     --bind "z:execute-silent($self sleep)+transform-footer($self _now)" \
     --bind "/:show-input+unbind($keys)" \
-    --bind "esc:hide-input+rebind($keys)"
+    --bind "esc:transform($self _esc)+hide-input+rebind($keys)"

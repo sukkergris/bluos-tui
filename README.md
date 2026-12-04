@@ -1,6 +1,6 @@
 # bluos-tui
 
-Terminal client for [BluOS](https://www.bluesound.com/bluos/) players (Bluesound, NAD, …): browse the local music library in [fzf](https://github.com/junegunn/fzf) with vim keys, see the album's tracks with the playing one highlighted, and follow "now playing" with progress and volume in the footer.
+Terminal client for [BluOS](https://www.bluesound.com/bluos/) players (Bluesound, NAD, …): browse the local music library in [fzf](https://github.com/junegunn/fzf) with vim keys, see the album's tracks with the playing one highlighted, browse and search YouTube Music through the player's own YouTube Music service, and follow "now playing" with progress and volume in the footer.
 
 > Unofficial. Not affiliated with Bluesound/Lenbrook.
 
@@ -110,12 +110,13 @@ bluos albums       # albums in the library
 | Key | Action |
 |---|---|
 | `j` / `k`, `gg` / `G`, `ctrl-d` / `ctrl-u` | Move |
-| `l` / `h` | Albums ⇄ the album's tracks |
-| `gt` / `gT` | Tabs: Albums → Tracks → Players |
-| `ga` / `gS` | Go to: Albums · Players |
-| `/` · `tab` · `esc` | Search · cycle album/artist/track (all tracks) · back to key mode |
+| `l` / `h` | Albums ⇄ the album's tracks · YouTube tab: open · back |
+| `gt` / `gT` | Tabs: Albums → Tracks → YouTube → Players |
+| `ga` / `gy` / `gS` | Go to: Albums · YouTube · Players |
+| `/` · `tab` · `esc` | Filter the list · cycle album/artist/track (all tracks) · back to key mode |
+| `s` · `a` | YouTube tab: search YouTube Music (type, `enter`) · add the row (track, album, playlist) to the end of the queue |
 | `?` | Show/hide shortcuts |
-| `enter` | Play album, or the album from the selected track · choose player |
+| `enter` | Play album, or the album from the selected track · choose player · YouTube tab: play (a track plays on through its list), or open a folder |
 | `r` · `s` · `R` · `c` | Players tab: rescan · toggle shuffle · cycle repeat (queue → track → off) · clear the player's year cache (read again on `enter` or next start) |
 | `space` · `n` / `p` · `+` / `-` | Pause · next/previous · volume (step 1 below 10, otherwise 3) |
 | `z` | Sleep timer: 15 → 30 → 45 → 60 → 90 min → off (shown in the footer) |
@@ -142,6 +143,7 @@ share=shared        # the player's SMB share for its USB drive (used to read rel
 - **Single track:** `enter` on a track uses its `autoplayURL`, which starts the album from that track and plays the rest afterwards.
 - **No `--track`:** global tracking blocks the action chain when the list switches between albums and tracks. Instead `--id-nth=3` + `track-current` is used only when the ticker reloads the track list.
 - **Live updates:** a background loop (`_ticker`) fetches `/Status` every second and sends `change-footer` to fzf via `--listen` on a Unix socket; when the track changes it also sends `refresh-preview` (and `reload` of the track list on the Tracks tab). The loop and socket are removed on exit (`trap EXIT`).
+- **YouTube Music:** the YouTube tab browses the player's `YTM` service (BluOS 4.18+; log in once in the BluOS app). It starts at `/Browse?key=YTM:` (your home page and Library) and keeps a stack of browseKeys in the state dir, one cached row file per level, so `h` and switching tabs are instant. Long lists follow `nextKey` (at most 20 pages of 50). Search sends `q=` with the service's `searchKey`. `enter` uses the row's `autoplayURL` (tracks: play on through the list) or `playURL` (albums, playlists); `a` looks up "Add last" in the row's context menu (`contextMenuKey`).
 - **Highlight:** the playing track is found by matching `<fn>` from `/Status` against `file=` in the track's `playURL` (titles can repeat on an album).
 
 ## TODO
